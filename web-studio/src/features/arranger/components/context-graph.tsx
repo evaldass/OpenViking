@@ -22,13 +22,13 @@ import '@xyflow/react/dist/style.css'
 
 import type { VikingFsEntry } from '#/shared/types/viking-fs'
 import { cn } from '#/shared/lib/utils'
-import type { LiveContextMount } from '../-lib/model'
+import type { LiveContextMount } from '../lib/model'
 import {
   getAbnormalMountDirectories,
   getLiveMountStatus,
   mountStatusStyles,
-} from '../-lib/mount-status'
-import { normalizeVikingUri, parentVikingUri } from '../-lib/uri'
+} from '../lib/mount-status'
+import { normalizeVikingUri, parentVikingUri } from '../lib/uri'
 import { DirectoryMountWarning } from './mount-status'
 
 type GraphData = {
