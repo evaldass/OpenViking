@@ -1449,6 +1449,15 @@ async def read(
             except OpenVikingError as exc:
                 if is_binary_read_error(exc):
                     return _mcp_failure(binary_file_read_error(uri, hint=_mcp_download_hint(uri)))
+                if (
+                    isinstance(exc, InvalidArgumentError)
+                    and (exc.details or {}).get("actual") == "directory"
+                ):
+                    exc = InvalidArgumentError(
+                        f"Directory URI is not readable as a file: {resolved_uri}. "
+                        "List it first, then read a file URI.",
+                        details=exc.details,
+                    )
                 return _mcp_failure(exc)
 
     if len(uri_list) == 1:

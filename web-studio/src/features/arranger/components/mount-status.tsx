@@ -3,8 +3,8 @@ import { useTranslation } from 'react-i18next'
 
 import { cn } from '#/shared/lib/utils'
 import { Badge } from '#/shared/ui/badge'
-import { getLiveMountStatus, mountStatusStyles } from '../-lib/mount-status'
-import type { LiveContextMount } from '../-lib/model'
+import { getLiveMountStatus, mountStatusStyles } from '../lib/mount-status'
+import type { LiveContextMount } from '../lib/model'
 
 export function DirectoryMountWarning() {
   const { t } = useTranslation('arranger')

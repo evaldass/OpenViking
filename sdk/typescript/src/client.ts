@@ -1263,7 +1263,9 @@ export class OpenVikingClient {
         if (error instanceof OpenVikingError && error.statusCode) throw error;
         lastError = error;
         if (attempt < 2)
-          await new Promise((resolve) => setTimeout(resolve, 200 * (attempt + 1)));
+          await new Promise((resolve) =>
+            setTimeout(resolve, 200 * (attempt + 1)),
+          );
       }
     }
     throw lastError;
@@ -1284,7 +1286,9 @@ export class OpenVikingClient {
           typeof task.error === "string" ? task.error : "OVPack task failed",
           {
             code: typeof result.code === "string" ? result.code : "INTERNAL",
-            ...(result.details && typeof result.details === "object" && !Array.isArray(result.details)
+            ...(result.details &&
+            typeof result.details === "object" &&
+            !Array.isArray(result.details)
               ? { details: result.details as JsonObject }
               : {}),
           },
