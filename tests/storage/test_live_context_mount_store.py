@@ -7,6 +7,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+import threading
 from contextlib import closing
 from dataclasses import astuple, replace
 from pathlib import Path
@@ -14,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from openviking.server.identity import RequestContext, Role
+from openviking.storage import live_context_mount_store as mount_storage
 from openviking.storage.live_context_mount_store import (
     LiveContextMountRecord,
     LiveContextMountStore,
@@ -77,6 +79,133 @@ async def test_first_concurrent_mounts_initialize_database_once(db_path, monkeyp
         assert await store.get(URI, ctx) == record
     with closing(sqlite3.connect(db_path)) as connection:
         assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+async def test_schema_is_ready_before_database_is_visible(db_path, monkeypatch):
+    writer, reader = LiveContextMountStore(db_path), LiveContextMountStore(db_path)
+    ctx = RequestContext(UserIdentifier("default", "alice"), Role.ROOT)
+    record = LiveContextMountRecord(
+        URI, "weather", "current", TOOL, "v1", "{}", "{}", "now", "alice"
+    )
+    staged, publish = threading.Event(), threading.Event()
+    link = mount_storage.link
+
+    def publish_database(source, destination):
+        assert destination == db_path
+        with closing(sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True)) as connection:
+            assert connection.execute("SELECT count(*) FROM live_context_nodes").fetchone() == (0,)
+        staged.set()
+        assert publish.wait(10)
+        link(source, destination)
+
+    monkeypatch.setattr(mount_storage, "link", publish_database)
+    task = asyncio.create_task(writer.upsert(record, ctx))
+    try:
+        assert await asyncio.to_thread(staged.wait, 5)
+        assert not db_path.exists()
+        assert await reader.get(URI, ctx) is None
+        assert await reader.list(ctx, tools_roots=("viking://agent/tools",)) == []
+    finally:
+        publish.set()
+        await asyncio.wait_for(task, 10)
+    assert await reader.get(URI, ctx) == record
+    assert sorted(db_path.parent.glob(".live-context-init-*")) == []
+
+
+async def test_initial_publication_failure_leaves_no_database_and_can_retry(db_path, monkeypatch):
+    store = LiveContextMountStore(db_path)
+    link = mount_storage.link
+
+    def fail(source, destination):
+        assert source.is_file() and destination == db_path and not destination.exists()
+        raise OSError("publication interrupted")
+
+    monkeypatch.setattr(mount_storage, "link", fail)
+    with pytest.raises(OSError, match="publication interrupted"):
+        await store.initialize()
+    assert list(db_path.parent.iterdir()) == []
+    monkeypatch.setattr(mount_storage, "link", link)
+    await store.initialize()
+    assert db_path.is_file()
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+async def test_existing_incorrect_database_is_not_hidden_or_recreated(db_path, corrupt):
+    db_path.parent.mkdir(parents=True)
+    if corrupt:
+        db_path.write_bytes(b"not a SQLite database")
+    else:
+        with closing(sqlite3.connect(db_path)) as connection:
+            connection.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+    before = db_path.read_bytes()
+    ctx = RequestContext(UserIdentifier("default", "alice"), Role.ROOT)
+    store = LiveContextMountStore(db_path)
+    with pytest.raises(sqlite3.DatabaseError):
+        await store.get(URI, ctx)
+    with pytest.raises(sqlite3.DatabaseError):
+        await store.list(ctx, tools_roots=("viking://agent/tools",))
+    with pytest.raises(sqlite3.DatabaseError):
+        await store.initialize()
+    assert db_path.read_bytes() == before
+
+
+async def test_independent_first_writers_do_not_replace_the_published_database(db_path):
+    script = """
+import asyncio
+import sys
+from pathlib import Path
+from openviking.server.identity import RequestContext, Role
+from openviking.storage import live_context_mount_store as storage
+from openviking_cli.session.user_id import UserIdentifier
+
+path, uri, tool, peer = sys.argv[1:]
+link = storage.link
+def publish(staged, destination):
+    print('staged', flush=True)
+    if sys.stdin.readline().strip() != 'publish':
+        raise RuntimeError('missing publication directive')
+    link(staged, destination)
+storage.link = publish
+ctx = RequestContext(UserIdentifier('default', 'alice'), Role.ROOT)
+store = storage.LiveContextMountStore(Path(path))
+record = storage.LiveContextMountRecord(uri, 'weather', 'current', tool, 'v1', '{}', '{}', 'now', peer)
+asyncio.run(store.upsert(record, ctx))
+"""
+    peers = ("first", "second")
+    processes = []
+    try:
+        for peer in peers:
+            processes.append(
+                await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    "-c",
+                    script,
+                    str(db_path),
+                    f"{URI}/{peer}",
+                    TOOL,
+                    peer,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+            )
+        for process in processes:
+            assert await asyncio.wait_for(process.stdout.readline(), 15) == b"staged\n"
+        assert not db_path.exists()
+        # Both processes have independently prepared a DB. Complete the first
+        # transaction before releasing the second candidate to prove no overwrite.
+        for process in processes:
+            _, stderr = await asyncio.wait_for(process.communicate(b"publish\n"), 15)
+            assert process.returncode == 0, stderr.decode()
+    finally:
+        for process in processes:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+    ctx = RequestContext(UserIdentifier("default", "alice"), Role.ROOT)
+    reader = LiveContextMountStore(db_path)
+    rows = await reader.list(ctx, tools_roots=("viking://agent/tools",))
+    assert [row.user_id for row in rows] == list(peers)
 
 
 async def test_existing_database_queries_only_use_read_only_connections(

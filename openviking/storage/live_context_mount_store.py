@@ -8,7 +8,9 @@ import asyncio
 import sqlite3
 from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import astuple, dataclass
+from os import link
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import AsyncIterator, Iterator
 
 from openviking.server.identity import RequestContext
@@ -91,10 +93,30 @@ class LiveContextMountStore:
         path = self._db_path
         if path is None:
             raise NotInitializedError("LiveContextMountStore")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(path)) as connection:
-            connection.execute("PRAGMA journal_mode=WAL")
-            connection.executescript(_SCHEMA)
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(prefix=".live-context-init-", dir=path.parent) as temp:
+                staged = Path(temp) / path.name
+                with closing(sqlite3.connect(staged)) as connection:
+                    if connection.execute("PRAGMA journal_mode=WAL").fetchone() != ("wal",):
+                        raise sqlite3.DatabaseError("Could not enable WAL for live context mounts")
+                    connection.executescript(_SCHEMA)
+                # The last SQLite connection checkpoints the private WAL on close.
+                # Publish only the complete database, without replacing an inode
+                # that another process may already be reading or writing.
+                try:
+                    link(staged, path)
+                except FileExistsError:
+                    pass
+
+        # A concurrent winner or an offline migration may have supplied the file.
+        # Never silently create tables in a pre-existing, incorrectly shaped DB.
+        with self._database() as connection:
+            columns = connection.execute("PRAGMA table_info(live_context_nodes)").fetchall()
+            if [col[1] for col in columns] != ["account_id", *_RECORD_COLUMNS.split(", ")] or [
+                (col[1], col[5]) for col in columns if col[5]
+            ] != [("account_id", 1), ("node_uri", 2)]:
+                raise sqlite3.DatabaseError("Invalid live context mount database schema")
 
     @asynccontextmanager
     async def lock(self, ctx: RequestContext) -> AsyncIterator[None]:
