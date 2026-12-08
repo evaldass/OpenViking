@@ -6,7 +6,6 @@ VikingDB Rerank API Client.
 Provides rerank functionality for hierarchical retrieval.
 """
 
-import json
 import math
 
 # For logging, use Python's built-in logging
