@@ -1034,19 +1034,12 @@ def test_hnsw_search_does_not_wait_for_collection_lock(adapter):
 @pytest.mark.parametrize(
     "adapter", [("hnsw", 0), ("hnsw", 2)], ids=["hnsw-shared", "hnsw-split"], indirect=True
 )
-def test_hnsw_physical_plan_and_missing_index(adapter):
+def test_hnsw_missing_physical_index_raises_failed_precondition(adapter):
     seed(adapter)
     meta = adapter.get_collection().get_index_meta_data("default")
     name = meta["_pg_index_name"]
     cursor = adapter._conn.cursor()
     try:
-        cursor.execute("SET LOCAL enable_seqscan = off")
-        cursor.execute(
-            f'EXPLAIN SELECT id FROM "{adapter.collection_name}" '
-            "ORDER BY vector <=> '[1,0,0]'::vector, id LIMIT 2"
-        )
-        assert name in "\n".join(row[0] for row in cursor.fetchall())
-        adapter._conn.rollback()
         cursor.execute(f'DROP INDEX "{name}"')
         adapter._conn.commit()
         with pytest.raises(FailedPreconditionError, match="missing or invalid"):
@@ -1299,6 +1292,116 @@ def test_cosine_zero_vectors_scoped_pagination_and_ranked(adapter, depth):
         assert adapter.query(query_vector=[1, 0, 0], filter=scope, limit=3, offset=20) == []
 
 
+def _plan_nodes(node):
+    yield node
+    for child in node.get("Plans", []):
+        yield from _plan_nodes(child)
+
+
+def _seed_plan_table(adapter, collection, cursor):
+    # A tiny table favors a sequential scan. Use enough nonzero rows to
+    # exercise natural HNSW selection, including PostgreSQL 16's planner.
+    cursor.execute(
+        f'INSERT INTO "{adapter.collection_name}" (id, vector, updated_at) '
+        "SELECT 'plan_' || i, "
+        "ARRAY[sin(i::double precision), cos(i::double precision), 1]::vector, "
+        "(extract(epoch FROM '2026-11-12T00:00:00Z'::timestamptz) * 1000)::bigint "
+        "FROM generate_series(1, 25000) i"
+    )
+    cursor.execute(f'ANALYZE "{adapter.collection_name}"')
+    collection._conn.commit()
+
+
+@pytest.mark.parametrize(
+    "adapter", [("hnsw", 0), ("hnsw", 2)], ids=["hnsw-shared", "hnsw-split"], indirect=True
+)
+def test_native_dense_filtered_ties_and_pages(adapter):
+    # Each excluded row would outrank every eligible row.
+    ids = [f"tie_{i:02d}" for i in range(12)]
+    base = {
+        "account_id": "one",
+        "search_tags": ["allowed"],
+        "uri": "viking://resources/scope/item",
+        "vector": [1, 0, 0],
+    }
+    adapter.upsert(
+        [
+            dict(base, id="other", account_id="two"),
+            dict(base, id="denied", search_tags=["denied"]),
+            dict(base, id="sibling", uri="viking://resources/scope-other/item"),
+            dict(base, id="last", vector=[0, 1, 0]),
+            *(dict(base, id=i, vector=[1, 1, 0]) for i in reversed(ids)),
+        ]
+    )
+    scope = And(
+        [
+            Eq("account_id", "one"),
+            Eq("search_tags", "allowed"),
+            PathScope("uri", "viking://resources/scope", -1),
+        ]
+    )
+    expected = [*ids, "last"]
+    for offset in (0, 5, 10, 13):
+        rows = adapter.query(query_vector=[1, 0, 0], filter=scope, limit=5, offset=offset)
+        assert [row["id"] for row in rows] == expected[offset : offset + 5]
+
+
+@pytest.mark.parametrize(
+    "adapter", [("hnsw", 0), ("hnsw", 2)], ids=["hnsw-shared", "hnsw-split"], indirect=True
+)
+def test_native_dense_hnsw_physical_plan(adapter, monkeypatch):
+    collection = adapter.get_collection()._Collection__collection
+    assert collection._search_implementation == "native"
+    name = collection._indexes["default"]["_pg_index_name"]
+    cursor = collection._cursor()
+    try:
+        _seed_plan_table(adapter, collection, cursor)
+        observed = Mock(wraps=collection._query_rows)
+        monkeypatch.setattr(collection, "_query_rows", observed)
+        rows = adapter.query(query_vector=[1, 0, 0], limit=10, offset=5)
+        assert len(rows) == 10
+        [(sql, params)] = [
+            call.args[:2] for call in observed.call_args_list if "AS _ov_distance" in call.args[0]
+        ]
+        prefix, order = sql.rsplit(" ORDER BY ", 1)
+        assert order == "vector <=> %s::vector, id LIMIT %s OFFSET %s"
+        collection._apply_search_params_on_cursor(cursor, "default")
+        cursor.execute("SHOW server_version_num")
+        major = int(cursor.fetchone()[0]) // 10000
+
+        def explain(statement):
+            cursor.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + statement, params)
+            plan = cursor.fetchone()[0][0]["Plan"]
+            assert plan["Actual Rows"] == 10, plan
+            return list(_plan_nodes(plan))
+
+        def require_hnsw(nodes):
+            scans = [n for n in nodes if n.get("Index Name") == name]
+            assert len(scans) == 1, nodes
+            assert scans[0]["Node Type"] == "Index Scan"
+            assert scans[0]["Actual Rows"] >= 15
+            assert "<=>" in scans[0]["Order By"]
+
+        actual = explain(sql)
+        if major == 16:
+            # Community PG16 sorts the full eligible set for (distance, id).
+            assert not any(n.get("Index Name") == name for n in actual), actual
+            assert any(n["Node Type"] == "Sort" for n in actual), actual
+            cursor.execute(
+                f"WITH eligible AS MATERIALIZED ({prefix}) "
+                "SELECT id FROM eligible ORDER BY _ov_distance, id LIMIT %s OFFSET %s",
+                [*params[:-3], *params[-2:]],
+            )
+            assert [r["id"] for r in rows] == [r[0] for r in cursor.fetchall()]
+        else:
+            require_hnsw(actual)
+        # Diagnostic control only. Never remove the production tie-breaker.
+        require_hnsw(explain(prefix + " ORDER BY vector <=> %s::vector LIMIT %s OFFSET %s"))
+    finally:
+        collection._conn.rollback()
+        cursor.close()
+
+
 @pytest.mark.parametrize(
     "adapter", [("hnsw", 0), ("hnsw", 2)], ids=["hnsw-shared", "hnsw-split"], indirect=True
 )
@@ -1307,28 +1410,13 @@ def test_cosine_ranked_candidates_use_hnsw_without_forcing_planner(adapter):
     meta = collection._indexes["default"]
     cursor = collection._cursor()
     try:
-        # A tiny table favors a sequential scan. Use enough nonzero rows to
-        # exercise natural HNSW selection, including PostgreSQL 16's planner.
-        cursor.execute(
-            f'INSERT INTO "{adapter.collection_name}" (id, vector, updated_at) '
-            "SELECT 'plan_' || i, "
-            "ARRAY[sin(i::double precision), cos(i::double precision), 1]::vector, "
-            "(extract(epoch FROM '2026-11-12T00:00:00Z'::timestamptz) * 1000)::bigint "
-            "FROM generate_series(1, 25000) i"
-        )
-        cursor.execute(f'ANALYZE "{adapter.collection_name}"')
-        collection._conn.commit()
+        _seed_plan_table(adapter, collection, cursor)
         collection._apply_search_params_on_cursor(cursor, "default")
         sql, params = collection._dense_candidate_query("default", "", [], "[1,0,0]", "<=>", 100)
         cursor.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, params)
         plan = cursor.fetchone()[0][0]["Plan"]
 
-        def nodes(node):
-            yield node
-            for child in node.get("Plans", []):
-                yield from nodes(child)
-
-        scans = [node for node in nodes(plan) if node.get("Index Name") == meta["_pg_index_name"]]
+        scans = [node for node in _plan_nodes(plan) if node.get("Index Name") == meta["_pg_index_name"]]
         assert len(scans) == 1, plan
         assert scans[0]["Node Type"] == "Index Scan"
         assert scans[0]["Actual Rows"] == 100

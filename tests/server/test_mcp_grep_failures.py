@@ -103,10 +103,13 @@ async def test_grep_displays_file_size_once_across_patterns(size):
     _install(grep)
     out = await mcp_endpoint.grep(uri=URI, pattern=["x", "y"])
 
-    label = f"{size} bytes" if size is not None else "unknown"
-    assert out.count(f"{URI}/a.md (size={label})") == 1
-    assert "L1 [x]: x" in out
-    assert "L1 [y]: y" in out
+    heading = f"{URI}/a.md"
+    if size is not None:
+        heading += f" (size={size} bytes)"
+    assert [line for line in out.splitlines() if line.startswith(URI)] == [heading]
+    assert out.count("size=") == int(size is not None)
+    assert out.count("L1 [x]: x") == 1
+    assert out.count("L1 [y]: y") == 1
 
 
 @pytest.mark.asyncio

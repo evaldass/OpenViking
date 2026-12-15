@@ -788,13 +788,55 @@ async def test_output_metrics_preserve_identity_and_commit_time_on_recovery(
 
 
 @pytest.mark.parametrize(
-    "name", ["", " wiki", "wiki ", "wiki\n", "../wiki", "a/b", "a\\b", "文。", "a" * 65, None, 1]
+    "name",
+    [
+        "",
+        " ",
+        "\u3000",
+        "wiki\t",
+        "wiki\n",
+        "\nwiki",
+        " ../wiki ",
+        "../wiki",
+        "a/b",
+        "a\\b",
+        "文。",
+        "a" * 65,
+        None,
+        1,
+    ],
 )
 async def test_invalid_names_are_rejected_without_storage_side_effects(setup, name):
     with pytest.raises(InvalidArgumentError):
         await setup.store.create("acme", "alice", new_record(PARAMS), compile_name=name)
     assert not setup.files.files
     assert not setup.files.locks
+
+
+@pytest.mark.parametrize(
+    ("raw", "canonical"),
+    [(" wiki", "wiki"), ("wiki ", "wiki"), ("\u3000wiki  \u3000notes ", "wiki_notes")],
+)
+async def test_horizontal_spaces_use_one_canonical_record_without_overwrite(setup, raw, canonical):
+    created = await setup.store.create("acme", "alice", new_record(PARAMS), compile_name=raw)
+    assert created == raw  # Low-level create echoes its input; public API normalizes first.
+    expected = (
+        f"/local/acme/_system/compile/tasks/alice/{canonical.encode('ascii').hex()}/state.json"
+    )
+    assert list(setup.files.files) == [expected]
+    before = deepcopy(setup.files.files)
+    stored = await setup.store.get("acme", "alice", canonical)
+    assert stored is not None and await setup.store.get("acme", "alice", raw) == stored
+    assert await setup.store.get("acme", "bob", canonical) is None
+    with pytest.raises(ConflictError, match="already exists"):
+        await setup.store.create(
+            "acme",
+            "alice",
+            new_record({**PARAMS, "instruction": "changed"}),
+            compile_name=canonical,
+        )
+    assert setup.files.files == before
+    assert not setup.files.leases
 
 
 @pytest.mark.parametrize("name", ["a", "A_B-9", "a" * 64])
