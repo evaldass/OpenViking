@@ -41,6 +41,7 @@ async def test_ttl_runtime_wiring_selects_configured_cache_runtime(monkeypatch):
     viking_fs = Mock()
     service = SimpleNamespace(
         _viking_fs=viking_fs,
+        _pack_service=Mock(),
         _privacy_config_service=SimpleNamespace(data_policies=Mock()),
         _compile_service=SimpleNamespace(lifecycle=SimpleNamespace(resolve_groups=None)),
         _compile_scheduler=None,

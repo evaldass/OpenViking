@@ -1517,8 +1517,11 @@ def test_vlm_validation():
 
     embedding = {"dense": {"provider": "local", "model": "bge-small-zh-v1.5-f16"}}
     config = OpenVikingConfig.from_dict({"embedding": embedding})
-    with pytest.raises(ValueError, match="A VLM is required"):
-        is_valid_openviking_config(config)
+    # Composable roles can operate without a VLM. An invalid account still fails.
+    assert not config.vlm.model
+    assert is_valid_openviking_config(config)
+    with pytest.raises(ValueError, match="Default account identifier"):
+        is_valid_openviking_config(config.model_copy(update={"default_account": " "}))
 
     with pytest.raises(ValueError, match="api_key"):
         VLMConfig(model="gpt-4")

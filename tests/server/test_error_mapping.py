@@ -435,3 +435,22 @@ def test_git_auth_failure_remains_a_client_error():
         ).status_code
         == 400
     )
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_code"),
+    [
+        ("Cohere API error: 403 Forbidden", "PERMISSION_DENIED"),
+        ("Volcengine embedding failed: Error code: 429 - quota exhausted", "RESOURCE_EXHAUSTED"),
+        ("Embedding HTTP 503: api_key is required", "UNAVAILABLE"),
+        ("Volcengine embedding failed: request req-401-abcd ended unexpectedly", None),
+        ("Embedding failed for 429 tokens", None),
+    ],
+)
+def test_upstream_text_status_requires_status_context(message, expected_code):
+    mapped = map_exception(RuntimeError(message))
+    if expected_code is None:
+        assert mapped is None
+    else:
+        assert mapped is not None
+        assert mapped.code == expected_code

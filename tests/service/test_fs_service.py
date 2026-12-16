@@ -1834,7 +1834,7 @@ async def test_system_rm_skips_vector_and_semantic_work(request_context):
 @pytest.mark.asyncio
 async def test_system_stat_suppresses_vector_fields(request_context, local_fs_service):
     service, viking_fs = local_fs_service
-    uri = "viking://system/memory/memory_templates/custom"
+    uri = "viking://system/memory/memory_templates/custom/stat-test"
     ctx = replace(request_context, role=Role.ROOT)
     await viking_fs.mkdir(uri, ctx=ctx)
     count = AsyncMock(return_value=3)

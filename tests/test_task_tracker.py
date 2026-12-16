@@ -1659,3 +1659,41 @@ async def test_processing_time_persists_and_restored_active_tasks_are_unknown(mo
         task.task_id, **_owner_kwargs()
     )
     assert restored.processing_seconds == 22
+
+
+async def test_task_sweep_ignores_native_metadata_but_reads_real_and_legacy_accounts():
+    agfs = _FakeAgfs()
+    writer = TaskTracker(store=PersistentTaskStore(agfs))
+    for account_id in ("current", "legacy"):
+        await writer.create("import", account_id=account_id, user_id="alice")
+    original_ls = agfs.ls
+
+    def list_entries(path, *, ctx=None):
+        if path == "/local":
+            return [
+                {"name": "backend_meta.json", "isDir": False},
+                {"name": "current", "isDir": True},
+                {"name": "legacy"},
+            ]
+        assert "backend_meta.json" not in path
+        return original_ls(path)
+
+    agfs.ls = list_entries
+    reader = PersistentTaskStore(agfs)
+    assert [row["account_id"] async for row in reader._iter_task_payloads()] == [
+        "current",
+        "legacy",
+    ]
+
+
+async def test_task_sweep_propagates_account_storage_errors():
+    agfs = _FakeAgfs()
+
+    def list_entries(path, *, ctx=None):
+        if path == "/local":
+            return [{"name": "account", "isDir": True}]
+        raise PermissionError("account storage denied")
+
+    agfs.ls = list_entries
+    with pytest.raises(PermissionError, match="account storage denied"):
+        await anext(PersistentTaskStore(agfs)._iter_task_payloads())

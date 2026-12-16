@@ -83,8 +83,16 @@ async def test_token_upload_auto_ingests_and_returns_result(
         )
 
     acl_manager = AclManager(
-        context_store=Mock(spec=VikingVectorIndexBackend),
-        runtime_config=Mock(get_account=AsyncMock(return_value=None)),
+        context_store=Mock(
+            spec=VikingVectorIndexBackend,
+            scroll=AsyncMock(
+                return_value=(
+                    [{"uri": "viking://resources/hello.md", "acl_mode": "restricted"}],
+                    None,
+                )
+            ),
+        ),
+        runtime_config=Mock(get_account=AsyncMock(return_value=SimpleNamespace(enabled=True))),
     )
     acl_manager.set_principal_directory(manager)
     fs = VikingFS(agfs=Mock(), acl_manager=acl_manager)

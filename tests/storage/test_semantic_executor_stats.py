@@ -602,5 +602,42 @@ async def test_semantic_executor_skip_vectorization_does_not_schedule_tasks(monk
     assert processor.vectorized_files == []
 
 
+@pytest.mark.parametrize(
+    ("context_type", "generating", "writer", "error"),
+    [
+        ("resource", True, False, RuntimeError("generator")),
+        ("skill", False, False, RuntimeError("before generation")),
+        ("skill", True, True, RuntimeError("direct embedding")),
+        ("skill", True, False, PermissionError("storage denied")),
+        ("skill", True, False, RuntimeError("wrapped storage")),
+        ("skill", True, False, LockAcquisitionError("busy")),
+    ],
+)
+def test_offline_package_error_aggregation_preserves_other_failures(
+    monkeypatch, context_type, generating, writer, error
+):
+    from openviking.utils.model_aimd import offline_model_scope
+
+    monkeypatch.setattr(
+        "openviking.storage.queuefs.semantic_executor.get_viking_fs", lambda: _FakeVikingFS({})
+    )
+    _patch_semantic_config(monkeypatch)
+    executor = SemanticTreeExecutor(
+        processor=_FakeProcessor(verify_streaming=True),
+        context_type=context_type,
+        max_concurrent_llm=1,
+        ctx=RequestContext(user=UserIdentifier("acc1", "user1"), role=Role.USER),
+        write_embedding=AsyncMock() if writer else None,
+    )
+    if str(error) == "wrapped storage":
+        error.__cause__ = PermissionError("storage denied")
+    with offline_model_scope(), pytest.raises(type(error)) as raised:
+        executor._handle_node_failure(
+            "viking://resources/a", error, generating_file_summary=generating
+        )
+    assert raised.value is error
+    assert not executor.get_stats().failures
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

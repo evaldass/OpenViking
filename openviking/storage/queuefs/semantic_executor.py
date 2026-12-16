@@ -389,9 +389,23 @@ class SemanticTreeExecutor:
             if entry.kind == "file" and (abstract := self._entry_record_abstract(entry, 2))
         }
 
-    def _handle_node_failure(self, uri: str, error: Exception) -> None:
+    def _handle_node_failure(
+        self, uri: str, error: Exception, *, generating_file_summary: bool = False
+    ) -> None:
+        # A plain generator failure belongs to the Skill package's per-file report.
+        # Do not intercept storage, lock, model or embedding failures here.
+        package_summary_failure = (
+            generating_file_summary
+            and self._context_type == "skill"
+            and type(error) is RuntimeError
+            and error.__cause__ is None
+            and error.__context__ is None
+            and model_error_kind(error) is None
+        )
         if self._write_embedding is not None or (
-            raise_semantic_model_errors.get() and explicit_model_error_kind(error) is None
+            raise_semantic_model_errors.get()
+            and explicit_model_error_kind(error) is None
+            and not package_summary_failure
         ):
             raise error
         if self._context_type == "skill":
@@ -1252,6 +1266,7 @@ class SemanticTreeExecutor:
         file_name = file_path.split("/")[-1]
         need_vectorize = True
         semantic_succeeded = True
+        generating_file_summary = False
         file_content = None
         try:
             summary_dict = None
@@ -1282,6 +1297,7 @@ class SemanticTreeExecutor:
                 if file_content is not None:
                     summary_kwargs["file_content"] = file_content
                 self._record_summary_source(parent_uri, file_path, "generated")
+                generating_file_summary = True
                 summary_dict = await self._processor._generate_single_file_summary(
                     file_path, **summary_kwargs
                 )
@@ -1298,7 +1314,7 @@ class SemanticTreeExecutor:
                 safe_path_for_log(str(file_path)),
                 type(e).__name__,
             )
-            self._handle_node_failure(file_path, e)
+            self._handle_node_failure(file_path, e, generating_file_summary=generating_file_summary)
             record_summary_degradation(e, summary_type="file", account_id=self._ctx.account_id)
             summary_dict = {"name": file_name, "summary": ""}
             semantic_succeeded = False

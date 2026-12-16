@@ -197,6 +197,7 @@ async def test_server_lifespan_routes_defaults_and_cors(tmp_path, monkeypatch, m
     )
     service = SimpleNamespace(
         _initialized=False,
+        pack_tasks=SimpleNamespace(),
         _config=SimpleNamespace(
             reconcile_system_assets_on_startup=False, enable_default_resources=True
         ),

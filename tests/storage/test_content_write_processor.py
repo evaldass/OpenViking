@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -25,7 +26,8 @@ def _ctx() -> RequestContext:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["content_write", "ensure_directory_index"])
 async def test_content_write_processor_recovers_checkpoint(monkeypatch, operation):
-    tracker = TaskTracker(PersistentTaskStore(_FakeAgfs()))
+    agfs = _FakeAgfs()
+    tracker = TaskTracker(PersistentTaskStore(agfs))
     set_task_tracker(tracker)
     ctx = _ctx()
     task = await tracker.create(
@@ -66,13 +68,23 @@ async def test_content_write_processor_recovers_checkpoint(monkeypatch, operatio
         )
     )
     processor._execute_refresh = AsyncMock(
-        return_value={"overview_status": "queued", "vector_status": "skipped"}
+        return_value=({"overview_status": "skipped", "vector_status": "skipped"}, False)
     )
     data = {"data": msg.to_dict()}
 
     try:
-        await processor._on_dequeue_bound(data)
-        await processor._on_dequeue_bound(data)
+        # Interrupt after dispatch but before terminal status projection.
+        monkeypatch.setattr(
+            tracker, "wait_for_task_work", AsyncMock(side_effect=asyncio.CancelledError)
+        )
+        with pytest.raises(asyncio.CancelledError):
+            await processor._on_dequeue_bound(data)
+        tracker = TaskTracker(PersistentTaskStore(agfs))
+        set_task_tracker(tracker)
+        assert await tracker.is_enqueue_complete(
+            task.task_id, "root-work-1", account_id=ctx.account_id, user_id=ctx.user.user_id
+        )
+        assert (await processor._on_dequeue_bound(data)).outcome is ProcessOutcome.SUCCESS
         await tracker.mark_work_done(
             task.task_id, "root-work-1", account_id=ctx.account_id, user_id=ctx.user.user_id
         )

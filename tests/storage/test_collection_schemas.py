@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-import requests
 
 import openviking.storage.viking_fs as fs_module
 from openviking.core.context import Context
@@ -3465,3 +3464,57 @@ async def test_single_account_backend_query_runs_adapter_in_threadpool(monkeypat
     assert isinstance(query_filter, Eq)
     assert query_filter.field == "account_id"
     assert query_filter.value == "acc1"
+
+
+@pytest.mark.asyncio
+async def test_single_account_backend_truncates_content_only_at_vector_write():
+    captured = {}
+    full_content = "x" * (1024 * 1024 + 17)
+
+    class _Collection:
+        def get_meta_data(self):
+            return {
+                "Fields": [
+                    {"FieldName": "id"},
+                    {"FieldName": "uri"},
+                    {"FieldName": "abstract"},
+                    {"FieldName": "content", "FieldType": "text"},
+                    {"FieldName": "account_id"},
+                ]
+            }
+
+    class _Adapter:
+        mode = "volcengine"
+        USE_CONTENT_FIELD = True
+
+        def get_collection(self):
+            return _Collection()
+
+        def upsert(self, data):
+            captured["data"] = dict(data)
+            return [data["id"]]
+
+    backend = _SingleAccountBackend(
+        config=VectorDBBackendConfig(
+            backend="volcengine",
+            name="context",
+            dimension=2,
+            volcengine=VolcengineConfig(ak="ak", sk="sk", region="cn-beijing"),
+        ),
+        bound_account_id="acc1",
+        shared_adapter=_Adapter(),
+    )
+    source_data = {
+        "id": "rec-large",
+        "uri": "viking://resources/large.txt",
+        "abstract": "sample",
+        "content": full_content,
+        "account_id": "acc1",
+    }
+
+    record_id = await backend.upsert(source_data)
+
+    assert record_id == "rec-large"
+    assert source_data["content"] == full_content
+    assert VIKINGDB_CONTENT_MAX_SIZE == 1024 * 1024
+    assert captured["data"]["content"] == full_content[:VIKINGDB_CONTENT_MAX_SIZE]

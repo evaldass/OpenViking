@@ -1796,6 +1796,9 @@ class PersistentTaskStore(TaskWorkStore):
         except (AGFSNotFoundError, FileNotFoundError):
             return
         for account in accounts:
+            # Native roots also contain metadata files; older listings can omit isDir.
+            if account.get("isDir") is False:
+                continue
             raw_account_id = account.get("name")
             if not raw_account_id:
                 continue

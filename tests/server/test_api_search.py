@@ -39,6 +39,11 @@ async def test_keyword_search_sends_args_to_vikingdb(
                     }
                 },
             )
+        if path == "/api/vikingdb/GetIndex":
+            assert method == "POST"
+            assert req_body["CollectionName"] == "context"
+            assert req_body["IndexName"]
+            return httpx.Response(200, json={"Result": {"IndexName": req_body["IndexName"]}})
         assert (method, path) == ("POST", "/api/vikingdb/data/search/keywords")
         captured.update(req_body)
         return httpx.Response(

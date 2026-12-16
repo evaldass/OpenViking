@@ -73,9 +73,12 @@ def test_openviking_package_includes_console_static_assets():
     pyproject = _read_text("pyproject.toml")
     setup_py = _read_text("setup.py")
 
-    assert '"console/static/**/*"' in pyproject
-    assert '"console/static/**/*"' in pyproject.split("vikingbot = [", maxsplit=1)[0]
-    assert '"console/static/**/*"' in setup_py
+    assert '"server/static/**/*"' in pyproject
+    assert '"server/static/**/*"' in pyproject.split("vikingbot = [", maxsplit=1)[0]
+    assert '"server/static/**/*"' in setup_py
+    for source in (setup_py, pyproject):
+        assert '"web_studio/dist/**/*"' in source
+        assert '"console/static/**/*"' not in source
 
 
 def test_build_workflow_invokes_maturin_via_python_module():
@@ -101,8 +104,10 @@ def test_root_build_system_includes_maturin_for_isolated_builds():
     assert '"maturin",' in setup_py
     assert '"build",' in setup_py
     assert '"--release",' in setup_py
-    assert '"--features",' in setup_py
-    assert '"s3",' in setup_py
+    manifest = _read_text("crates/ragfs-python/Cargo.toml")
+    assert 'default = ["extension-module", "s3"]' in manifest
+    assert 's3 = ["ragfs/s3"]' in manifest
+    assert '"--no-default-features"' not in setup_py
     assert '"--out",' in setup_py
     assert "tmpdir," in setup_py
     assert 'shutil.which("maturin")' not in setup_py
@@ -115,8 +120,8 @@ def test_root_build_system_honors_ci_compiler_overrides_and_requires_ragfs_for_w
     assert 'os.environ.get("CC")' in setup_py
     assert 'os.environ.get("CXX")' in setup_py
     assert "OV_REQUIRE_RAGFS_BUILD" in setup_py
-    assert 'echo "CC=clang" >> "$GITHUB_ENV"' in build_workflow
-    assert 'echo "CXX=clang++" >> "$GITHUB_ENV"' in build_workflow
+    assert 'echo "CC=gcc-10" >> "$GITHUB_ENV"' in build_workflow
+    assert 'echo "CXX=g++-10" >> "$GITHUB_ENV"' in build_workflow
     assert 'echo "OV_REQUIRE_RAGFS_BUILD=1" >> "$GITHUB_ENV"' in build_workflow
 
 

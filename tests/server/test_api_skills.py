@@ -955,7 +955,11 @@ async def test_skill_package_indexes_nested_content_and_returns_actual_hit(
     assert {record["level"] for record in records} == {0, 1}
     for record in records:
         assert record["name"] == "package-search"
-        assert not record.get("description")
+        # No human description is stored in this field; only generated file metadata.
+        metadata = json.loads(record["description"])
+        assert set(metadata) == {"file_info"}
+        assert set(metadata["file_info"]) == {"size"}
+        assert metadata["file_info"]["size"] > 0
     for directory in (root, f"{root}/reference", f"{root}/reference/nested"):
         for endpoint in ("abstract", "overview"):
             content = await client.get(f"/api/v1/content/{endpoint}", params={"uri": directory})

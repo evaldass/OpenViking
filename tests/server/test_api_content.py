@@ -465,3 +465,21 @@ async def test_maintenance_reindex_endpoint_removed(client):
         json={"uri": "viking://resources/demo", "wait": True},
     )
     assert response.status_code == 404
+
+
+async def test_read_directory_uri_returns_invalid_argument(client_with_resource):
+    client, uri = client_with_resource
+
+    resp = await client.get("/api/v1/content/read", params={"uri": uri})
+
+    assert resp.status_code == 400
+    body = resp.json()
+    assert body["status"] == "error"
+    assert body["error"]["code"] == "INVALID_ARGUMENT"
+    assert "Directory URI is not readable as a file" in body["error"]["message"]
+    assert "List it first, then read a file URI." in body["error"]["message"]
+    assert body["error"]["details"] == {
+        "resource": uri,
+        "expected": "file",
+        "actual": "directory",
+    }

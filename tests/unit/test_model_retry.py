@@ -325,3 +325,58 @@ def test_input_too_large_does_not_retry_or_trip_breaker(status_code, sdk_cls, bo
 
     assert attempts["count"] == 5
     breaker.check()
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "kind"),
+    [
+        (400, None, ModelErrorKind.INVALID_REQUEST),
+        (401, None, ModelErrorKind.AUTHENTICATION_ERROR),
+        (403, None, ModelErrorKind.PERMISSION_DENIED),
+        (408, None, ModelErrorKind.TRANSIENT_NETWORK_ERROR),
+        (413, None, ModelErrorKind.INPUT_TOO_LARGE),
+        (429, None, ModelErrorKind.RATE_LIMIT_ERROR),
+        (503, None, ModelErrorKind.TRANSIENT_SERVICE_ERROR),
+        (400, "RequestBurstTooFast", ModelErrorKind.RATE_LIMIT_ERROR),
+        (400, "content_filter", ModelErrorKind.CONTENT_SAFETY),
+        (400, "content_policy_violation", ModelErrorKind.CONTENT_SAFETY),
+        (400, "context_length_exceeded", ModelErrorKind.INPUT_TOO_LARGE),
+        (429, "aCcOuNt_QuOtA_eXcEeDeD", ModelErrorKind.QUOTA_EXHAUSTED),
+        (403, "AccountOverdue", ModelErrorKind.QUOTA_EXHAUSTED),
+        (429, "api_key_invalid", ModelErrorKind.AUTHENTICATION_ERROR),
+    ],
+)
+@pytest.mark.parametrize("message", ["request_id=413-20015", "timeout 401 quota 429"])
+def test_structured_model_boundary_ignores_untrusted_message(status, code, kind, message):
+    from openviking.models.model_error import model_error_from_status, model_error_kind
+
+    error = model_error_from_status(status, message, provider="fixture", code=code)
+    assert error.kind is kind
+    assert error.status_code == status and error.code == code
+    wrapper = RuntimeError("request_id=20015-413")
+    wrapper.__cause__ = error
+    assert model_error_kind(wrapper) is kind
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("message", ["/resources/notes.txt", "timeout at /arbitrary/input.md 429"])
+def test_local_storage_failures_do_not_become_model_errors(message, wrapped):
+    from openviking.models.model_error import model_error_kind
+    from openviking.pyagfs.exceptions import AGFSNotADirectoryError
+    from openviking.storage.errors import InvalidPathLockRequestError
+
+    for error_type in (
+        FileNotFoundError,
+        PermissionError,
+        IsADirectoryError,
+        NotADirectoryError,
+        AGFSNotADirectoryError,
+        InvalidPathLockRequestError,
+        RuntimeError,
+    ):
+        error = error_type(message)
+        if wrapped:
+            wrapper = RuntimeError("provider 503, request_id=413")
+            wrapper.__cause__ = error
+            error = wrapper
+        assert model_error_kind(error) is None
